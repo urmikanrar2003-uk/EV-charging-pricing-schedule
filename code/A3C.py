@@ -11,8 +11,8 @@ import numpy as np
 import random
 os.environ["OMP_NUM_THREADS"] = "1"
 
-UPDATE_GLOBAL_ITER = 5
-GAMMA = 0.9
+UPDATE_GLOBAL_ITER = 50
+GAMMA = 0.99
 MAX_EP = 8000
 MAX_EP_STEP = 200
 
@@ -55,64 +55,73 @@ price_upper_bound=int(np.max([-beta2[0]/beta1[0],-beta2[1]/beta1[1],-beta2[2]/be
 #print(price_upper_bound)
 N_A=max_charging_rate+price_upper_bound
 N_S=8
+PENALTY_PER_UNIT=120.0 # > max ISO_eprice (100) to enforce deadline fulfillment (1c)
 ISO_eprice=ISO_eprice.astype('float64')
 eprice_mean=np.mean(ISO_eprice)
 
-def env(action,residual_demand,iternum):
+def env(action,residual_demand,iternum,return_info=False):
     if action[1]>residual_demand.shape[0]:
         action[1]=residual_demand.shape[0]
 
     ##########################Charging Station Start to Charge##########################################
     if residual_demand.shape[0]>0.5:
-        #return reward,residual_demand,torch.tensor([0,0,0,0,0])
-	    least=residual_demand[:,1]-residual_demand[:,0]
-	    order=[operator.itemgetter(0)(t)-1 for t in sorted(enumerate(least,1), key=operator.itemgetter(1), reverse=True)]
-	    residual_demand[order[:action[1]],0]=residual_demand[order[:action[1]],0]-1
+        # Least Laxity First (LLF): smallest (remaining_time - remaining_demand) charged first
+        least=residual_demand[:,1]-residual_demand[:,0]
+        order=[operator.itemgetter(0)(t)-1 for t in sorted(enumerate(least,1), key=operator.itemgetter(1), reverse=False)]
+        residual_demand[order[:action[1]],0]=residual_demand[order[:action[1]],0]-1
 
-	    residual_demand[:,1]=residual_demand[:,1]-1
+        residual_demand[:,1]=residual_demand[:,1]-1
     ######################EV Admission##############################################################
     reward=0
     for i in range(out1[iternum]):
         dem=beta1[0]*action[0]+beta2[0]
-        if dem<0:
-            dem=0
-        reward+=dem*action[0]
-        residual_demand=demand_update(residual_demand,np.array([dem,deadline[0]]).reshape((1,2)))
+        if dem>0:
+            reward+=dem*action[0]
+            residual_demand=demand_update(residual_demand,np.array([dem,deadline[0]]).reshape((1,2)))
     for i in range(out2[iternum]):
         dem=beta1[1]*action[0]+beta2[1]
-        if dem<0:
-            dem=0
-        reward+=dem*action[0]
-        residual_demand=demand_update(residual_demand,np.array([dem,deadline[1]]).reshape((1,2)))
+        if dem>0:
+            reward+=dem*action[0]
+            residual_demand=demand_update(residual_demand,np.array([dem,deadline[1]]).reshape((1,2)))
     for i in range(out3[iternum]):
         dem=beta1[2]*action[0]+beta2[2]
-        if dem<0:
-            dem=0
-        reward+=dem*action[0]
-        residual_demand=demand_update(residual_demand,np.array([dem,deadline[2]]).reshape((1,2)))
+        if dem>0:
+            reward+=dem*action[0]
+            residual_demand=demand_update(residual_demand,np.array([dem,deadline[2]]).reshape((1,2)))
     
     if residual_demand.shape[0]<0.5:
-        return reward,residual_demand,torch.tensor([0, float(action[1]), 0, 0, float(ISO_eprice[iternum+1].item()), int(out1[iternum+1]), int(out2[iternum+1]), int(out3[iternum+1])], dtype=torch.float32)
+        s_empty = torch.tensor([0, float(action[1]), 0, 0, float(ISO_eprice[iternum+1].item() / eprice_mean), int(out1[iternum+1]), int(out2[iternum+1]), int(out3[iternum+1])], dtype=torch.float32)
+        if return_info:
+            return reward, residual_demand, s_empty, {"completed": 0, "violated": 0, "unfulfilled_demand": 0.0}
+        return reward, residual_demand, s_empty
     #######################Departure#################################################################
     residual_demand_=[]
+    completed_evs=0
+    violated_evs=0
+    unfulfilled_demand=0.0
     for i in range(residual_demand.shape[0]):
         if residual_demand[i,1]>0.5 and residual_demand[i,0]>0.5:
             residual_demand_.append(residual_demand[i,:])
+        elif residual_demand[i,0]<=0.5:
+            completed_evs+=1
+        else:
+            violated_evs+=1
+            unfulfilled_demand+=float(residual_demand[i,0])
     residual_demand=np.array(residual_demand_)
-	######################Caculate Reward and Features##############################################
+    ######################Calculate Reward and Features##############################################
     f1=reward
     f2=action[1]
-    #print(f2)
-    try:
-    	reward_output=reward_output-action[1]*ISO_eprice[iternum]
-    except:
-    	reward_output=reward-action[1]*ISO_eprice[iternum]
+    penalty=PENALTY_PER_UNIT*unfulfilled_demand
+    reward_output=reward-action[1]*ISO_eprice[iternum]-penalty
     f3=0
     f4=0
     for i in range(residual_demand.shape[0]):
         f3=f3-residual_demand[i,0]*(np.max(residual_demand[:,1])-residual_demand[i,1])*theta1
         f4=f4-residual_demand[i,0]*np.power(theta2,residual_demand[i,1])
-    return reward_output, residual_demand, torch.tensor([float(f1), float(f2), float(max(f3,-20)), float(max(f4,-20)), float(5*ISO_eprice[iternum+1].item()/eprice_mean), int(out1[iternum+1]), int(out2[iternum+1]), int(out3[iternum+1])], dtype=torch.float32)
+    next_s = torch.tensor([float(f1 / 20.0), float(f2), float(max(f3 / 100.0, -20.0)), float(max(f4 / 100.0, -20.0)), float(ISO_eprice[iternum+1].item() / eprice_mean), int(out1[iternum+1]), int(out2[iternum+1]), int(out3[iternum+1])], dtype=torch.float32)
+    if return_info:
+        return reward_output, residual_demand, next_s, {"completed": completed_evs, "violated": violated_evs, "unfulfilled_demand": unfulfilled_demand}
+    return reward_output, residual_demand, next_s
 
 def demand_update(current,new):
     #print(residual_demand)
@@ -174,7 +183,7 @@ class Net(nn.Module):
         log_prob = m_price.log_prob(a[:, 0]) + m_rate.log_prob(a[:, 1])
         entropy = m_price.entropy() + m_rate.entropy()
         exp_v = log_prob * td.detach()
-        a_loss = -(exp_v + 0.01 * entropy)
+        a_loss = -(exp_v + 0.05 * entropy)
         total_loss = (c_loss + a_loss).mean()
         return total_loss
 
@@ -202,13 +211,13 @@ class Worker(mp.Process):
             ep_r = 0.
             for t in range(MAX_EP_STEP):
                 a = self.lnet.choose_action(s)
-                r, real_state_, s_= self.env(a,real_state,t)
+                r, real_state_, s_= self.env(a.copy(),real_state,t)
                 r=np.expand_dims(np.expand_dims(r, 0), 0)
                 s_=s_.reshape((1,N_S)).unsqueeze(0).float()
                 ep_r += r
                 buffer_a.append(np.array(a))
                 buffer_s.append(s.squeeze().numpy())
-                buffer_r.append(r.squeeze())
+                buffer_r.append(r.squeeze() * 1e-3)
                 done=False
                 if t == MAX_EP_STEP - 1:
                     done = True
@@ -236,7 +245,7 @@ if __name__ == "__main__":
         gnet.load_state_dict(torch.load(latest_ckpt, weights_only=True))
         print(f"Resumed weights from {latest_ckpt}")
     gnet.share_memory()         # share the global parameters in multiprocessing
-    opt = SharedAdam(gnet.parameters(), lr=1e-4, betas=(0.92, 0.999))      # global optimizer
+    opt = SharedAdam(gnet.parameters(), lr=3e-4, betas=(0.92, 0.999))      # global optimizer
     global_ep, global_ep_r, res_queue = mp.Value('i', 0), mp.Value('d', 0.), mp.Queue()
 
     # unparallel training
@@ -276,11 +285,13 @@ if __name__ == "__main__":
     torch.save(gnet.state_dict(), latest_ckpt)
     print(f"Final model saved to {latest_ckpt} (Best model at {best_ckpt}, Ep_r: {best_r:.1f})")
 
+    import matplotlib
+    matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     plt.plot(res)
     plt.ylabel('Moving average ep reward')
     plt.xlabel('Step')
-    plt.title('A3C Training - EV Charging Station')
+    plt.title('A3C Training - EV Charging Station (With Deadline Penalty)')
     plt.savefig('../results/training_reward.png', dpi=150, bbox_inches='tight')
+    plt.close()
     print("Graph saved to results/training_reward.png")
-    plt.show()

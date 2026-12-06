@@ -11,7 +11,7 @@ import os
 from collections import deque
 import numpy as np
 import matplotlib.pyplot as plt
-from A3C import env, max_charging_rate, price_upper_bound, ISO_eprice, GAMMA
+from A3C import env, max_charging_rate, price_upper_bound, ISO_eprice, GAMMA, theta1, theta2
 
 MAX_EP = 300
 MAX_EP_STEP = 200
@@ -26,19 +26,25 @@ def compute_raw_features(action, residual_demand, t):
     """
     rs_copy = residual_demand.copy() if residual_demand.size > 0 else np.array([])
     reward_output, next_rs, s_ = env(action.copy(), rs_copy, t)
-    f1 = float(s_[0].item())                                    # EV payment revenue
+    f1 = float(s_[0].item()) * 20.0                             # EV payment revenue (unscaled from s_[0])
     f2 = -float(action[1]) * float(ISO_eprice[t].item())        # -c_t * e_t (electricity cost)
-    f3 = float(s_[2].item())                                    # arithmetic deadline-biased demand
-    f4 = float(s_[3].item())                                    # geometric deadline-biased demand
+    # Use exact unclamped paper features f3, f4 from next_rs
+    if next_rs.shape[0] > 0:
+        max_p = float(np.max(next_rs[:, 1]))
+        f3 = -float(np.sum(next_rs[:, 0] * (max_p - next_rs[:, 1]) * theta1))
+        f4 = -float(np.sum(next_rs[:, 0] * np.power(theta2, next_rs[:, 1])))
+    else:
+        f3, f4 = 0.0, 0.0
     return np.array([f1, f2, f3, f4], dtype=np.float64), float(np.squeeze(reward_output)), next_rs
 
 
 def binarize_features(f_raw, f_hist):
-    """Eq. (18)-(19): f_hat_y = 1 if f_y >= moving_average(f_y, last 20), else 0."""
-    f_hat = np.zeros(4, dtype=np.float64)
+    """Eq. (18)-(19): f_hat_y = 1 if f_y >= moving_average(f_y, last 20), else 0, plus bias 1.0."""
+    f_hat = np.zeros(5, dtype=np.float64)
     for y in range(4):
         f_bar = np.mean(f_hist[y]) if len(f_hist[y]) > 0 else 0.0
         f_hat[y] = 1.0 if f_raw[y] >= f_bar else 0.0
+    f_hat[4] = 1.0  # baseline value offset so feature weights keep true sign under negative rewards
     return f_hat
 
 
@@ -74,7 +80,7 @@ def select_action_sarsa(residual_demand, t, w, f_hist, epsilon=EPSILON):
 
 def train_sarsa():
     os.makedirs("../results", exist_ok=True)
-    w = np.zeros(4, dtype=np.float64)
+    w = np.zeros(5, dtype=np.float64)
     f_hist = [deque(maxlen=MOVING_AVG_WINDOW) for _ in range(4)]
 
     moving_avg_r = 0.0
