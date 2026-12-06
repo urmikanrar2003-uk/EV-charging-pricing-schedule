@@ -1,0 +1,11 @@
+# Virtual environment
+.venv/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# Local reports and workflow notes
+Project_Progress_Report.md
+Project_Progress_Report.tex
+project_workflow.md

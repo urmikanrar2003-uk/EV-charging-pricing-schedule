@@ -1,0 +1,12 @@
+Evaluated A3C model: ../results/best_model.pth
+
+Test t=200..399 | A3C:  20716.0 (p=1.00, r=0.00) | SARSA (HSA):  20700.0 (p=0.99, r=0.00) | Baseline:   7620.2
+Test t=500..699 | A3C:   5716.0 (p=1.00, r=0.00) | SARSA (HSA):   5071.0 (p=0.27, r=0.00) | Baseline: -22463.7
+Test t=800..999 | A3C:  19622.0 (p=1.00, r=0.00) | SARSA (HSA):  19574.0 (p=0.98, r=0.00) | Baseline:  -5692.2
+Test t=1100..1299 | A3C:   4319.0 (p=1.00, r=0.00) | SARSA (HSA):   3964.0 (p=0.21, r=0.00) | Baseline:  -7175.4
+Test t=1400..1599 | A3C:  19600.0 (p=1.00, r=0.00) | SARSA (HSA):  19552.0 (p=0.98, r=0.00) | Baseline:   3735.9
+
+--- Summary ---
+Mean A3C Profit     : 13994.6
+Mean SARSA Profit   : 13772.2
+Mean Baseline Profit: -4795.1
